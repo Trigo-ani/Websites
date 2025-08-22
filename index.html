@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Construction Management App</title>
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter font -->
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+    <!-- Firebase SDKs (UPDATED to older, non-modular versions to fix the reference error) -->
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
+    <!-- React and ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel for JSX compilation -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // Define Firebase configuration and app ID.
+        // These are provided by the canvas environment.
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+    
+        // Initialize Firebase.
+        // The firebase global object is now available because we're using the non-modular SDK versions.
+        const app = firebase.initializeApp(firebaseConfig);
+        const db = firebase.firestore(app);
+        const auth = firebase.auth(app);
+    
+        const { useState, useEffect } = React;
+    
+        // Helper function to format Firestore timestamp to a readable date string.
+        const formatDate = (timestamp) => {
+            if (!timestamp || !timestamp.seconds) return 'N/A';
+            const date = new Date(timestamp.seconds * 1000);
+            return date.toLocaleString();
+        };
+
+        const App = () => {
+            const [user, setUser] = useState(null);
+            const [activeTab, setActiveTab] = useState('customer');
+            const [tasks, setTasks] = useState([]);
+            const [form, setForm] = useState({
+                title: '',
+                type: 'Labour',
+                details: '',
+                labourType: 'Plumber',
+                estimatedCost: 0,
+                materialsCost: 0,
+            });
+            const [isModalOpen, setIsModalOpen] = useState(false);
+            const [editingTask, setEditingTask] = useState(null);
+            const [message, setMessage] = useState('');
+            const [messageVisible, setMessageVisible] = useState(false);
+            const [chatModalOpen, setChatModalOpen] = useState(false);
+            const [chatMessages, setChatMessages] = useState([]);
+            const [chatInput, setChatInput] = useState('');
+            const [currentChatTask, setCurrentChatTask] = useState(null);
+            const [isTeamChat, setIsTeamChat] = useState(false);
+            const [showArchitectureModal, setShowArchitectureModal] = useState(false);
+            const [archInput, setArchInput] = useState('');
+            const [archDocs, setArchDocs] = useState([]);
+
+            // Firestore initialization and auth
+            useEffect(() => {
+                const unsubscribe = auth.onAuthStateChanged(async (currentUser) => {
+                    if (currentUser) {
+                        setUser(currentUser);
+                    } else {
+                        if (initialAuthToken) {
+                            try {
+                                await auth.signInWithCustomToken(initialAuthToken);
+                            } catch (error) {
+                                console.error('Error signing in with custom token:', error);
+                                await auth.signInAnonymously();
+                            }
+                        } else {
+                            await auth.signInAnonymously();
+                        }
+                    }
+                });
+                return () => unsubscribe();
+            }, []);
+
+            // Firestore real-time data listener for tasks
+            useEffect(() => {
+                if (!user) return;
+                const tasksCollectionRef = db.collection(`artifacts/${appId}/public/data/tasks`);
+                const unsubscribe = tasksCollectionRef.onSnapshot((snapshot) => {
+                    const fetchedTasks = snapshot.docs.map(doc => ({
+                        id: doc.id,
+                        ...doc.data(),
+                        dateCreated: doc.data().dateCreated,
+                        dateUpdated: doc.data().dateUpdated,
+                    }));
+                    fetchedTasks.sort((a, b) => (b.dateCreated?.seconds || 0) - (a.dateCreated?.seconds || 0));
+                    setTasks(fetchedTasks);
+                }, (error) => {
+                    console.error("Error fetching tasks:", error);
+                });
+                return () => unsubscribe();
+            }, [user]);
+
+            // Firestore real-time data listener for chat
+            useEffect(() => {
+                if (!chatModalOpen || !currentChatTask || !user) {
+                    setChatMessages([]);
+                    return;
+                }
+                const chatCollectionRef = db.collection(`artifacts/${appId}/public/data/tasks/${currentChatTask.id}/messages`);
+                const unsubscribe = chatCollectionRef.onSnapshot((snapshot) => {
+                    const messages = snapshot.docs.map(doc => ({
+                        id: doc.id,
+                        ...doc.data(),
+                        dateSent: doc.data().dateSent,
+                    }));
+                    messages.sort((a, b) => (a.dateSent?.seconds || 0) - (b.dateSent?.seconds || 0));
+                    setChatMessages(messages);
+                }, (error) => {
+                    console.error("Error fetching chat messages:", error);
+                });
+                return () => unsubscribe();
+            }, [chatModalOpen, currentChatTask, user]);
+            
+            // Firestore real-time data listener for architecture documents
+            useEffect(() => {
+                if (!user) return;
+                const archCollectionRef = db.collection(`artifacts/${appId}/public/data/architecture`);
+                const unsubscribe = archCollectionRef.onSnapshot((snapshot) => {
+                    const fetchedDocs = snapshot.docs.map(doc => ({
+                        id: doc.id,
+                        ...doc.data(),
+                    }));
+                    setArchDocs(fetchedDocs);
+                }, (error) => {
+                    console.error("Error fetching architecture documents:", error);
+                });
+                return () => unsubscribe();
+            }, [user]);
+    
+            // Helper function to show a temporary message
+            const showMessage = (msg) => {
+                setMessage(msg);
+                setMessageVisible(true);
+                setTimeout(() => {
+                    setMessageVisible(false);
+                }, 3000);
+            };
+    
+            // Handle form field changes
+            const handleFormChange = (e) => {
+                const { name, value } = e.target;
+                setForm(prevForm => ({ ...prevForm, [name]: value }));
+            };
+            
+            // Add new architecture document
+            const addArchitectureDoc = async () => {
+                if (!archInput.trim()) return;
+                try {
+                    const archCollectionRef = db.collection(`artifacts/${appId}/public/data/architecture`);
+                    await archCollectionRef.add({
+                        title: archInput,
+                        ownerId: user.uid,
+                        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    });
+                    setArchInput('');
+                    setShowArchitectureModal(false);
+                    showMessage('Architecture document added!');
+                } catch (e) {
+                    console.error("Error adding architecture document: ", e);
+                    showMessage('Error adding document.');
+                }
+            };
+    
+            // Add a new task to Firestore
+            const addTask = async () => {
+                if (!form.title.trim() || !form.details.trim()) {
+                    showMessage('Please fill out all required fields.');
+                    return;
+                }
+                try {
+                    const tasksCollectionRef = db.collection(`artifacts/${appId}/public/data/tasks`);
+                    const newTask = {
+                        title: form.title,
+                        type: form.type,
+                        details: form.details,
+                        status: 'pending',
+                        requestorId: user.uid,
+                        labourType: form.labourType,
+                        estimatedCost: Number(form.estimatedCost),
+                        materialsCost: Number(form.materialsCost),
+                        dateCreated: firebase.firestore.FieldValue.serverTimestamp(),
+                        dateUpdated: firebase.firestore.FieldValue.serverTimestamp(),
+                    };
+                    await tasksCollectionRef.add(newTask);
+                    showMessage('Task added successfully!');
+                    setForm({ title: '', type: 'Labour', details: '', labourType: 'Plumber', estimatedCost: 0, materialsCost: 0 });
+                    setIsModalOpen(false);
+                } catch (e) {
+                    console.error("Error adding document: ", e);
+                    showMessage('Error adding task. Please try again.');
+                }
+            };
+    
+            // Update an existing task in Firestore
+            const updateTask = async () => {
+                if (!editingTask || !form.title.trim() || !form.details.trim()) {
+                    showMessage('Error: No task selected for editing or fields are empty.');
+                    return;
+                }
+                try {
+                    const taskDocRef = db.collection(`artifacts/${appId}/public/data/tasks`).doc(editingTask.id);
+                    const updatedData = {
+                        title: form.title,
+                        type: form.type,
+                        details: form.details,
+                        status: editingTask.status,
+                        labourType: form.labourType,
+                        estimatedCost: Number(form.estimatedCost),
+                        materialsCost: Number(form.materialsCost),
+                        dateUpdated: firebase.firestore.FieldValue.serverTimestamp(),
+                    };
+                    await taskDocRef.update(updatedData);
+                    showMessage('Task updated successfully!');
+                    setEditingTask(null);
+                    setIsModalOpen(false);
+                } catch (e) {
+                    console.error("Error updating document: ", e);
+                    showMessage('Error updating task. Please try again.');
+                }
+            };
+    
+            // Delete a task from Firestore
+            const deleteTask = async (taskId) => {
+                try {
+                    const taskDocRef = db.collection(`artifacts/${appId}/public/data/tasks`).doc(taskId);
+                    await taskDocRef.delete();
+                    showMessage('Task deleted successfully!');
+                } catch (e) {
+                    console.error("Error deleting document: ", e);
+                    showMessage('Error deleting task. Please try again.');
+                }
+            };
+            
+            // Update a task's status (for Labour side)
+            const updateTaskStatus = async (task, newStatus) => {
+                try {
+                    const taskDocRef = db.collection(`artifacts/${appId}/public/data/tasks`).doc(task.id);
+                    await taskDocRef.update({
+                        status: newStatus,
+                        dateUpdated: firebase.firestore.FieldValue.serverTimestamp(),
+                    });
+                    showMessage(`Task status updated to ${newStatus}!`);
+                } catch (e) {
+                    console.error("Error updating status:", e);
+                    showMessage('Error updating status.');
+                }
+            };
+    
+            // Open the modal for adding or editing a task
+            const openModal = (task = null) => {
+                setEditingTask(task);
+                if (task) {
+                    setForm({
+                        title: task.title,
+                        type: task.type,
+                        details: task.details,
+                        labourType: task.labourType || 'Plumber',
+                        estimatedCost: task.estimatedCost || 0,
+                        materialsCost: task.materialsCost || 0,
+                    });
+                } else {
+                    setForm({
+                        title: '',
+                        type: 'Labour',
+                        details: '',
+                        labourType: 'Plumber',
+                        estimatedCost: 0,
+                        materialsCost: 0,
+                    });
+                }
+                setIsModalOpen(true);
+            };
+    
+            // Close the task modal
+            const closeModal = () => {
+                setIsModalOpen(false);
+                setEditingTask(null);
+            };
+    
+            // Open the chat modal
+            const openChatModal = (task, teamChat = false) => {
+                setCurrentChatTask(task);
+                setChatModalOpen(true);
+                setIsTeamChat(teamChat);
+            };
+    
+            // Close the chat modal
+            const closeChatModal = () => {
+                setChatModalOpen(false);
+                setCurrentChatTask(null);
+            };
+    
+            // Send a chat message
+            const sendMessage = async () => {
+                if (chatInput.trim() === '') return;
+                try {
+                    const chatCollectionRef = db.collection(`artifacts/${appId}/public/data/tasks/${currentChatTask.id}/messages`);
+                    await chatCollectionRef.add({
+                        senderId: user.uid,
+                        text: chatInput,
+                        isTeamChat: isTeamChat,
+                        dateSent: firebase.firestore.FieldValue.serverTimestamp(),
+                    });
+                    setChatInput('');
+                } catch (e) {
+                    console.error("Error sending message:", e);
+                    showMessage('Error sending message.');
+                }
+            };
+            
+            const renderArchitectureModal = () => (
+                <div className="fixed inset-0 bg-gray-800 bg-opacity-75 flex items-center justify-center z-50 p-4">
+                    <div className="bg-white p-6 sm:p-8 rounded-xl shadow-2xl w-full max-w-lg mx-auto">
+                        <h3 className="text-xl sm:text-2xl font-bold mb-4 sm:mb-6 text-gray-900">Add Architecture Document</h3>
+                        <div className="space-y-4">
+                            <div>
+                                <label className="block text-gray-700 font-medium text-sm sm:text-base">Document Title</label>
+                                <input
+                                    type="text"
+                                    value={archInput}
+                                    onChange={(e) => setArchInput(e.target.value)}
+                                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring focus:ring-blue-500 focus:ring-opacity-50"
+                                    placeholder="e.g., House Plan v1"
+                                />
+                            </div>
+                        </div>
+                        <div className="flex justify-end gap-3 mt-6">
+                            <button
+                                onClick={() => setShowArchitectureModal(false)}
+                                className="px-4 sm:px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-100 transition-colors text-sm sm:text-base"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                onClick={addArchitectureDoc}
+                                className="px-4 sm:px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm sm:text-base"
+                            >
+                                Add Document
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            );
+    
+            // Customer View
+            const renderCustomerView = () => (
+                <div className="p-4 sm:p-6 bg-gray-50 min-h-screen">
+                    <h2 className="text-2xl sm:text-3xl font-bold mb-4 sm:mb-6 text-gray-800">My Requests</h2>
+                    <button
+                        onClick={() => openModal()}
+                        className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-lg shadow-lg transition-transform transform hover:scale-105 mb-4 sm:mb-6"
+                    >
+                        + Add New Request
+                    </button>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+                        {tasks.filter(task => task.requestorId === user?.uid).map(task => (
+                            <div key={task.id} className="bg-white p-4 sm:p-6 rounded-xl shadow-lg border border-gray-200">
+                                <h3 className="text-lg sm:text-xl font-semibold mb-2 text-gray-900">{task.title}</h3>
+                                <p className="text-gray-600 mb-2 text-sm sm:text-base"><strong>Type:</strong> {task.type === 'Labour' ? task.labourType : task.type}</p>
+                                <p className="text-gray-600 mb-2 text-sm sm:text-base"><strong>Status:</strong> <span className={`font-bold ${task.status === 'completed' ? 'text-green-600' : task.status === 'in-progress' ? 'text-yellow-600' : task.status === 'paid' ? 'text-blue-600' : 'text-red-600'}`}>{task.status}</span></p>
+                                <p className="text-gray-600 mb-2 text-sm sm:text-base"><strong>Total Cost:</strong> ₹{Number(task.estimatedCost) + Number(task.materialsCost)}</p>
+                                <p className="text-xs text-gray-500 mt-2">Requested: {formatDate(task.dateCreated)}</p>
+                                <p className="text-xs text-gray-500">Last Updated: {formatDate(task.dateUpdated)}</p>
+                                <div className="flex flex-wrap gap-2 mt-4">
+                                    <button
+                                        onClick={() => openModal(task)}
+                                        className="flex-1 min-w-[80px] bg-yellow-500 hover:bg-yellow-600 text-white font-bold py-2 px-4 rounded-lg text-xs sm:text-sm transition-colors"
+                                    >
+                                        Edit
+                                    </button>
+                                    <button
+                                        onClick={() => deleteTask(task.id)}
+                                        className="flex-1 min-w-[80px] bg-red-500 hover:bg-red-600 text-white font-bold py-2 px-4 rounded-lg text-xs sm:text-sm transition-colors"
+                                    >
+                                        Delete
+                                    </button>
+                                    <button
+                                        onClick={() => openChatModal(task, false)}
+                                        className="flex-1 min-w-[80px] bg-purple-500 hover:bg-purple-600 text-white font-bold py-2 px-4 rounded-lg text-xs sm:text-sm transition-colors"
+                                    >
+                                        Chat
+                                    </button>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+    
+            // Labour View
+            const renderLabourView = () => {
+                const labourTypes = ['Tiles', 'Plumber', 'Electrician', 'Flooring', 'Architect', 'Material'];
+                const filteredTasks = tasks.filter(task => labourTypes.includes(task.type) || labourTypes.includes(task.labourType));
+    
+                return (
+                    <div className="p-4 sm:p-6 bg-gray-50 min-h-screen">
+                        <h2 className="text-2xl sm:text-3xl font-bold mb-4 sm:mb-6 text-gray-800">Available Tasks</h2>
+                        
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+                            {filteredTasks.length > 0 ? (
+                                filteredTasks.map(task => (
+                                    <div key={task.id} className="bg-white p-4 sm:p-6 rounded-xl shadow-lg border border-gray-200">
+                                        <h3 className="text-lg sm:text-xl font-semibold mb-2 text-gray-900">{task.title}</h3>
+                                        <p className="text-gray-600 mb-2 text-sm sm:text-base"><strong>Type:</strong> {task.type === 'Labour' ? task.labourType : task.type}</p>
+                                        <p className="text-gray-600 mb-2 text-sm sm:text-base"><strong>Details:</strong> {task.details}</p>
+                                        <p className="text-gray-600 mb-2 text-sm sm:text-base"><strong>Status:</strong> <span className={`font-bold ${task.status === 'completed' ? 'text-green-600' : task.status === 'in-progress' ? 'text-yellow-600' : task.status === 'paid' ? 'text-blue-600' : 'text-red-600'}`}>{task.status}</span></p>
+                                        <p className="text-xs text-gray-500 mt-2">Requested by: {task.requestorId.substring(0, 8)}...</p>
+                                        <p className="text-xs text-gray-500">Last Updated: {formatDate(task.dateUpdated)}</p>
+                                        
+                                        <div className="flex flex-wrap gap-2 mt-4">
+                                            <button
+                                                onClick={() => updateTaskStatus(task, 'in-progress')}
+                                                className="flex-1 min-w-[80px] bg-green-500 hover:bg-green-600 text-white font-bold py-2 px-4 rounded-lg text-xs sm:text-sm transition-colors"
+                                            >
+                                                Mark In-Progress
+                                            </button>
+                                            <button
+                                                onClick={() => updateTaskStatus(task, 'completed')}
+                                                className="flex-1 min-w-[80px] bg-green-700 hover:bg-green-800 text-white font-bold py-2 px-4 rounded-lg text-xs sm:text-sm transition-colors"
+                                            >
+                                                Mark Completed
+                                            </button>
+                                            <button
+                                                onClick={() => updateTaskStatus(task, 'paid')}
+                                                className="flex-1 min-w-[80px] bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-lg text-xs sm:text-sm transition-colors"
+                                            >
+                                                Mark as Paid
+                                            </button>
+                                            <button
+                                                onClick={() => openChatModal(task, false)}
+                                                className="flex-1 min-w-[80px] bg-purple-500 hover:bg-purple-600 text-white font-bold py-2 px-4 rounded-lg text-xs sm:text-sm transition-colors"
+                                            >
+                                                Chat
+                                            </button>
+                                            <button
+                                                onClick={() => openChatModal(task, true)}
+                                                className="flex-1 min-w-[80px] bg-purple-700 hover:bg-purple-800 text-white font-bold py-2 px-4 rounded-lg text-xs sm:text-sm transition-colors"
+                                            >
+                                                Team Chat
+                                            </button>
+                                        </div>
+                                    </div>
+                                ))
+                            ) : (
+                                <p className="text-gray-500 col-span-full">No available tasks at the moment.</p>
+                            )}
+                        </div>
+                    </div>
+                );
+            };
+            
+            // Modal for adding or editing tasks
+            const renderTaskModal = () => (
+                <div className="fixed inset-0 bg-gray-800 bg-opacity-75 flex items-center justify-center z-50 p-4">
+                    <div className="bg-white p-6 sm:p-8 rounded-xl shadow-2xl w-full max-w-lg mx-auto overflow-y-auto max-h-[90vh]">
+                        <h3 className="text-xl sm:text-2xl font-bold mb-4 sm:mb-6 text-gray-900">{editingTask ? 'Edit Task' : 'Add New Task'}</h3>
+                        <div className="space-y-4">
+                            <div>
+                                <label className="block text-gray-700 font-medium text-sm sm:text-base">Title</label>
+                                <input
+                                    type="text"
+                                    name="title"
+                                    value={form.title}
+                                    onChange={handleFormChange}
+                                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring focus:ring-blue-500 focus:ring-opacity-50"
+                                    placeholder="e.g., Fix leaking faucet"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-gray-700 font-medium text-sm sm:text-base">Type</label>
+                                <select
+                                    name="type"
+                                    value={form.type}
+                                    onChange={handleFormChange}
+                                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring focus:ring-blue-500 focus:ring-opacity-50"
+                                >
+                                    <option value="Labour">Labour</option>
+                                    <option value="Architect">Architect</option>
+                                    <option value="Material">Material</option>
+                                </select>
+                            </div>
+                            {form.type === 'Labour' && (
+                                <div>
+                                    <label className="block text-gray-700 font-medium text-sm sm:text-base">Labour Type</label>
+                                    <select
+                                        name="labourType"
+                                        value={form.labourType}
+                                        onChange={handleFormChange}
+                                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring focus:ring-blue-500 focus:ring-opacity-50"
+                                    >
+                                        <option value="Plumber">Plumber</option>
+                                        <option value="Electrician">Electrician</option>
+                                        <option value="Tiles">Tiles</option>
+                                        <option value="Flooring">Flooring</option>
+                                    </select>
+                                </div>
+                            )}
+                            <div>
+                                <label className="block text-gray-700 font-medium text-sm sm:text-base">Details</label>
+                                <textarea
+                                    name="details"
+                                    value={form.details}
+                                    onChange={handleFormChange}
+                                    rows="4"
+                                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring focus:ring-blue-500 focus:ring-opacity-50"
+                                    placeholder="Describe the task in detail..."
+                                ></textarea>
+                            </div>
+                            <div>
+                                <label className="block text-gray-700 font-medium text-sm sm:text-base">Estimated Labour Cost (₹)</label>
+                                <input
+                                    type="number"
+                                    name="estimatedCost"
+                                    value={form.estimatedCost}
+                                    onChange={handleFormChange}
+                                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring focus:ring-blue-500 focus:ring-opacity-50"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-gray-700 font-medium text-sm sm:text-base">Materials Cost (₹)</label>
+                                <input
+                                    type="number"
+                                    name="materialsCost"
+                                    value={form.materialsCost}
+                                    onChange={handleFormChange}
+                                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring focus:ring-blue-500 focus:ring-opacity-50"
+                                />
+                            </div>
+                        </div>
+                        <div className="flex justify-end gap-3 mt-6">
+                            <button
+                                onClick={closeModal}
+                                className="px-4 sm:px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-100 transition-colors text-sm sm:text-base"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                onClick={editingTask ? updateTask : addTask}
+                                className="px-4 sm:px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm sm:text-base"
+                            >
+                                {editingTask ? 'Update Task' : 'Add Task'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            );
+    
+            // Modal for chat
+            const renderChatModal = () => (
+                <div className="fixed inset-0 bg-gray-800 bg-opacity-75 flex items-center justify-center z-50 p-4">
+                    <div className="bg-white p-6 sm:p-8 rounded-xl shadow-2xl w-full max-w-lg mx-auto flex flex-col h-[80vh]">
+                        <div className="flex justify-between items-center mb-4">
+                            <h3 className="text-xl sm:text-2xl font-bold text-gray-900">
+                                {isTeamChat ? 'Team Chat' : `Chat for: ${currentChatTask?.title}`}
+                            </h3>
+                            <div className="flex gap-2">
+                                <button
+                                    onClick={() => setIsTeamChat(false)}
+                                    className={`py-1 px-3 rounded-lg text-xs sm:text-sm font-medium transition-colors ${!isTeamChat ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-700'}`}
+                                >
+                                    Customer/Head
+                                </button>
+                                <button
+                                    onClick={() => setIsTeamChat(true)}
+                                    className={`py-1 px-3 rounded-lg text-xs sm:text-sm font-medium transition-colors ${isTeamChat ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-700'}`}
+                                >
+                                    Head/Team
+                                </button>
+                            </div>
+                        </div>
+                        
+                        {/* Chat window */}
+                        <div className="flex-1 overflow-y-auto space-y-4 p-4 border rounded-lg bg-gray-50 mb-4">
+                            {chatMessages.filter(msg => msg.isTeamChat === isTeamChat).length === 0 ? (
+                                <p className="text-center text-gray-400 text-sm">No messages yet. Start the conversation!</p>
+                            ) : (
+                                chatMessages.filter(msg => msg.isTeamChat === isTeamChat).map((msg, index) => (
+                                    <div key={index} className={`flex ${msg.senderId === user?.uid ? 'justify-end' : 'justify-start'}`}>
+                                        <div className={`p-3 rounded-lg max-w-[70%] text-sm ${msg.senderId === user?.uid ? 'bg-blue-500 text-white rounded-br-none' : 'bg-gray-200 text-gray-800 rounded-bl-none'}`}>
+                                            <div className="font-bold text-xs mb-1 opacity-80">{msg.senderId.substring(0, 8)}...</div>
+                                            <p>{msg.text}</p>
+                                            <span className="text-[10px] opacity-70 mt-1 block text-right">{formatDate(msg.dateSent)}</span>
+                                        </div>
+                                    </div>
+                                ))
+                            )}
+                        </div>
+    
+                        {/* Chat input */}
+                        <div className="flex gap-2 items-center">
+                            <input
+                                type="text"
+                                value={chatInput}
+                                onChange={(e) => setChatInput(e.target.value)}
+                                onKeyPress={(e) => {
+                                    if (e.key === 'Enter') sendMessage();
+                                }}
+                                className="flex-1 rounded-full border-gray-300 shadow-sm focus:border-blue-500 focus:ring focus:ring-blue-500 focus:ring-opacity-50 px-4 py-2 text-sm"
+                                placeholder="Type your message..."
+                            />
+                            <button
+                                onClick={sendMessage}
+                                className="bg-blue-600 text-white rounded-full p-3 hover:bg-blue-700 transition-colors"
+                            >
+                                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+                                    <path d="M10.894 2.553a1 1 0 00-1.788 0l-7 14a1 1 0 001.169 1.409l.649-.289.264-.158H16.5a1 1 0 00.845-1.556L10.894 2.553z" />
+                                </svg>
+                            </button>
+                        </div>
+                        
+                        <div className="flex justify-end mt-4">
+                            <button
+                                onClick={closeChatModal}
+                                className="px-4 sm:px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-100 transition-colors text-sm sm:text-base"
+                            >
+                                Close Chat
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            );
+    
+            return (
+                <div className="font-sans antialiased text-gray-900 bg-gray-100 min-h-screen">
+                    <style>{`
+                        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+                        .font-sans { font-family: 'Inter', sans-serif; }
+                    `}</style>
+                    <header className="bg-white shadow-md">
+                        <div className="container mx-auto px-4 py-4 flex flex-col sm:flex-row justify-between items-center">
+                            <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Construction App</h1>
+                            <div className="flex gap-2 mt-4 sm:mt-0">
+                                <button
+                                    onClick={() => setActiveTab('customer')}
+                                    className={`py-2 px-4 rounded-lg font-medium transition-colors text-sm sm:text-base ${activeTab === 'customer' ? 'bg-blue-600 text-white shadow-lg' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}`}
+                                >
+                                    Customer
+                                </button>
+                                <button
+                                    onClick={() => setActiveTab('labour')}
+                                    className={`py-2 px-4 rounded-lg font-medium transition-colors text-sm sm:text-base ${activeTab === 'labour' ? 'bg-blue-600 text-white shadow-lg' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}`}
+                                >
+                                    Labour
+                                </button>
+                            </div>
+                        </div>
+                    </header>
+                    
+                    <main className="container mx-auto px-4 py-8">
+                        {user && (
+                            <div className="text-center p-4 bg-yellow-100 border border-yellow-200 rounded-lg mb-4">
+                                <span className="text-xs sm:text-sm font-medium text-yellow-800">Your User ID (share with others for collaboration): {user.uid}</span>
+                            </div>
+                        )}
+                        {activeTab === 'customer' ? renderCustomerView() : renderLabourView()}
+                    </main>
+    
+                    {/* Message Box */}
+                    {messageVisible && (
+                        <div className="fixed bottom-4 right-4 p-3 bg-green-500 text-white rounded-lg shadow-lg animate-fade-in-up transition-opacity text-sm">
+                            {message}
+                        </div>
+                    )}
+    
+                    {/* Modals */}
+                    {isModalOpen && renderTaskModal()}
+                    {chatModalOpen && renderChatModal()}
+                </div>
+            );
+        };
+
+        // Render the App component to the root element.
+        ReactDOM.render(<App />, document.getElementById('root'));
+    </script>
+</body>
+</html>
